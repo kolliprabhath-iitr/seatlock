@@ -71,6 +71,11 @@
     async function loadSeats() {
       const res = await fetch(`/events/${EVENT_ID}/seats`);
       const seats = await res.json();
+      if (!Array.isArray(seats) || seats.length === 0) {
+        grid.innerHTML = "";
+        show("No seats yet. Click 'Reset demo' to create them.");
+        return;
+      }
       grid.innerHTML = "";
       seats.forEach((s) => {
         const div = document.createElement("div");

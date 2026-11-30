@@ -30,6 +30,9 @@ async def lifespan(app: FastAPI):
     schema = (Path(__file__).parent / "schema.sql").read_text()
     with get_conn() as conn:
         conn.execute(schema)
+        seat_count = conn.execute("SELECT COUNT(*) FROM seats").fetchone()[0]
+    if seat_count == 0:
+        reset_demo_data()  # first start on an empty database: create the demo seats
     yield
 
 
