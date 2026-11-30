@@ -22,7 +22,7 @@ python tests/race_test.py /v1/book 500
 
 | Version | Run | Success (200) | Bookings in DB | Result |
 |---|---|---|---|---|
-| V1 naive (check, then update) | 1 | 3 | 3 | Double booking |
+| V1 naive | 1 | 3 | 3 | Double booking |
 | V1 naive | 2 | 6 | 6 | Double booking |
 | V1 naive | 3 | 4 | 4 | Double booking |
 | V2 DB lock | - | - | - | coming next |
