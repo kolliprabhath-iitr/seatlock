@@ -11,13 +11,15 @@ I built it in versions: first a naive one that breaks, then progressively safer 
 docker compose up --build
 ```
 
-Then open http://localhost:8000/docs, call `POST /seed`, and run the load test:
+Then open http://localhost:8000/docs, call `POST /seed`, and run the tests:
 
 ```
-pip install httpx
+pip install httpx redis
 python tests/race_test.py /v1/book 500
 python tests/race_test.py /v2/book 500
 python tests/race_test.py /v3 500
+python tests/edge_cases.py
+python tests/idempotency_test.py
 ```
 
 ## Benchmarks (500 concurrent requests for the same seat)
@@ -65,6 +67,22 @@ If a user holds a seat and never confirms, Redis deletes the hold after 5 minute
 - **If a hold expires during confirm:** The row lock and unique constraint still make a double booking impossible. The hold reduces conflicts, and the database guarantees correctness.
 - **Trade-off:** Requests for the same seat queue up behind the lock. Requests for different seats do not block each other, so normal traffic stays fast.
 
+## Idempotency keys
+
+In real systems a request can time out after the server has already processed it, and the client will retry. Without protection, a retry could book twice, or show the user an error for a booking that actually succeeded.
+
+`POST /v3/confirm` accepts an `Idempotency-Key` header.
+
+1. The first request claims the key in Redis with `SET ... NX`, which is atomic, so only one request can claim it.
+2. When the booking finishes, the response is saved under the key for 24 hours.
+3. A retry with the same key gets the saved response back, with an `Idempotent-Replay: true` header, and no second booking is made.
+4. If a request with the same key is still running, the retry gets a 409 instead of running twice.
+5. Failed requests are not saved, so the client can safely try again.
+
+The key is scoped to the user and the seat. While a request is in progress the key expires after 60 seconds, so a crashed server cannot block a key forever.
+
+`tests/idempotency_test.py` checks: a retry returns the original response, only one booking exists, a retry without a key is rejected, and 20 simultaneous requests with the same key create exactly one booking.
+
 ## Edge case tests
 
 `tests/edge_cases.py` checks the situations a happy-path demo would miss:
@@ -76,10 +94,7 @@ If a user holds a seat and never confirms, Redis deletes the hold after 5 minute
 - After a hold expires, the original user can no longer confirm, and another user can take the seat
 - 100 users booking 100 different seats at the same time all succeed, which shows the lock only affects requests for the same seat
 
-Run it with `python tests/edge_cases.py`.
-
 ## What is next
 
-- Idempotency keys, so a retried request (for example after a network timeout) cannot create a second booking
 - A simple seat-selection frontend
 - Deployment with a live link

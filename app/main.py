@@ -1,3 +1,4 @@
+import json
 import os
 import time
 from contextlib import asynccontextmanager
@@ -5,7 +6,8 @@ from pathlib import Path
 
 import psycopg
 import redis
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 DATABASE_URL = os.getenv(
@@ -172,9 +174,12 @@ def hold_seat(req: BookRequest):
     return {"held": True, "seat_id": req.seat_id, "expires_in_seconds": HOLD_TTL}
 
 
-@app.post("/v3/confirm")
-def confirm_booking(req: BookRequest):
-    """V3 step 2: turn a valid hold into a real booking."""
+IDEM_PROCESSING_TTL = 60      # a request that never finishes frees its key after 60s
+IDEM_DONE_TTL = 86400         # keep finished results for 24 hours
+
+
+def confirm_logic(req: BookRequest) -> dict:
+    """The actual booking work. Raises HTTPException on failure."""
     key = f"hold:{req.seat_id}"
     holder = r.get(key)
     if holder is None or holder.decode() != req.user_id:
@@ -202,3 +207,34 @@ def confirm_booking(req: BookRequest):
 
     r.eval(RELEASE_LUA, 1, key, req.user_id)  # release the hold
     return {"booked": True, "seat_id": req.seat_id, "user_id": req.user_id}
+
+
+@app.post("/v3/confirm")
+def confirm_booking(
+    req: BookRequest,
+    idempotency_key: str | None = Header(default=None),
+):
+    """V3 step 2: confirm a hold. Safe to retry when an Idempotency-Key header is sent."""
+    if idempotency_key is None:
+        return confirm_logic(req)
+
+    # The key is scoped to this user and seat, so one key cannot affect other bookings.
+    ikey = f"idem:{req.user_id}:{req.seat_id}:{idempotency_key}"
+
+    # Claim the key atomically. Only one request can claim it.
+    claimed = r.set(ikey, json.dumps({"state": "processing"}), nx=True, ex=IDEM_PROCESSING_TTL)
+    if not claimed:
+        saved = json.loads(r.get(ikey) or "{}")
+        if saved.get("state") == "done":
+            # Same request again: return the original response, do not book again.
+            return JSONResponse(saved["body"], headers={"Idempotent-Replay": "true"})
+        raise HTTPException(409, "A request with this key is still being processed")
+
+    try:
+        body = confirm_logic(req)
+    except Exception:
+        r.delete(ikey)  # failures are not saved, so a retry can run again safely
+        raise
+
+    r.set(ikey, json.dumps({"state": "done", "body": body}), ex=IDEM_DONE_TTL)
+    return body
