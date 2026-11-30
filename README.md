@@ -1,9 +1,25 @@
 # SeatLock
 
 A ticket-booking backend built to stay correct under heavy concurrent load.
-I built it in versions: first a naive one that breaks, then progressively safer ones, and I load-tested each one with 500 simultaneous requests for the same seat.
+I built it in versions: first a naive one that breaks, then progressively safer ones, and I load-tested each one with simultaneous requests for the same seat.
 
-**Stack:** Python, FastAPI, PostgreSQL, Redis, Docker Compose
+**Live demo:** https://seatlock-lpa5.onrender.com/ui/
+(Hosted on a free plan, so the very first load after a long idle period can take up to a minute.)
+
+**Stack:** Python, FastAPI, PostgreSQL (Neon), Redis (Upstash), Docker Compose, Render
+
+<!-- After recording a demo, add it here: ![demo](docs/demo.gif) -->
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Browser: seat grid] -->|hold / confirm| A[FastAPI app]
+    A -->|SET NX EX: temporary seat hold| R[(Redis)]
+    A -->|transaction + FOR UPDATE + unique constraint| P[(PostgreSQL)]
+```
+
+Redis decides who holds a seat for a few minutes. PostgreSQL is the source of truth for confirmed bookings.
 
 ## Run locally
 
@@ -11,7 +27,7 @@ I built it in versions: first a naive one that breaks, then progressively safer 
 docker compose up --build
 ```
 
-Then open http://localhost:8000/docs, call `POST /seed`, and run the tests:
+Then open http://localhost:8000/ui, and run the tests:
 
 ```
 pip install httpx redis
@@ -37,6 +53,17 @@ python tests/idempotency_test.py
 | V3 Redis hold + confirm | 2 | 1 | 1 | 4.40s | Correct |
 
 The seat should be booked exactly once. V1 fails every time. V2 and V3 are correct every time. V3 is slightly slower because it adds a Redis step, and in return it gives a realistic hold-then-pay flow.
+
+### Live deployment check
+
+I also ran the V3 test against the deployed app (Render + Neon + Upstash), with 100 concurrent requests from my laptop:
+
+| Version | Requests | Success (200) | Bookings in DB | Time | Result |
+|---|---|---|---|---|---|
+| V3 Redis hold + confirm (live) | 100 | 1 | 1 | 7.57s | Correct |
+
+Throughput is lower than the local runs because the app is on a free plan with a small instance, and the requests cross the internet. The V1 double-booking bug did not reproduce on the live site, because the free instance handles requests slowly enough that they rarely overlap. Race conditions depend on timing, so the local runs, where 500 requests hit the server almost at once, are the reliable proof of the bug.
+
 
 ## Why V1 fails
 
@@ -81,16 +108,13 @@ In real systems a request can time out after the server has already processed it
 
 The key is scoped to the user and the seat. While a request is in progress the key expires after 60 seconds, so a crashed server cannot block a key forever.
 
-`tests/idempotency_test.py` checks: a retry returns the original response, only one booking exists, a retry without a key is rejected, and 20 simultaneous requests with the same key create exactly one booking.
-
-
 ## Frontend
 
 A small seat-selection page is served by the same FastAPI app at `/ui`. It is plain HTML and JavaScript with no build step.
 
 - Click an available seat to hold it, then click it again to confirm the booking.
 - Seat colours show available, held by someone else, held by you, and booked.
-- The page refreshes every 2 seconds, so a second browser window shows changes made by another user.
+- The page refreshes every 5 seconds (and pauses when the tab is hidden), so a second browser window shows changes made by another user.
 - Each confirm request sends a random `Idempotency-Key`, so a retried request cannot book twice.
 
 ## Edge case tests
@@ -104,6 +128,19 @@ A small seat-selection page is served by the same FastAPI app at `/ui`. It is pl
 - After a hold expires, the original user can no longer confirm, and another user can take the seat
 - 100 users booking 100 different seats at the same time all succeed, which shows the lock only affects requests for the same seat
 
-## What is next
+`tests/idempotency_test.py` checks that a retry returns the original response, that only one booking exists, that a retry without a key is rejected, and that 20 simultaneous requests with the same key create exactly one booking.
 
-- Deployment with a live link
+## Deployment and security notes
+
+- Deployed on Render (app), Neon (PostgreSQL) and Upstash (Redis), all on free plans.
+- Connection strings and secrets are environment variables and are not stored in the repo.
+- The admin reset endpoint `/seed` requires a secret token. The public "Reset demo" button uses `/demo/reset`, which has a one-minute cooldown.
+- On startup, the app creates the tables and, if the database is empty, the demo seats.
+
+## What I would add next
+
+- User login and per-user permissions
+- Rate limiting on the public endpoints
+- WebSockets for instant seat updates instead of polling
+- Metrics and monitoring for lock wait times
+- Payment step between hold and confirm
