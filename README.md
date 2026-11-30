@@ -83,6 +83,16 @@ The key is scoped to the user and the seat. While a request is in progress the k
 
 `tests/idempotency_test.py` checks: a retry returns the original response, only one booking exists, a retry without a key is rejected, and 20 simultaneous requests with the same key create exactly one booking.
 
+
+## Frontend
+
+A small seat-selection page is served by the same FastAPI app at `/ui`. It is plain HTML and JavaScript with no build step.
+
+- Click an available seat to hold it, then click it again to confirm the booking.
+- Seat colours show available, held by someone else, held by you, and booked.
+- The page refreshes every 2 seconds, so a second browser window shows changes made by another user.
+- Each confirm request sends a random `Idempotency-Key`, so a retried request cannot book twice.
+
 ## Edge case tests
 
 `tests/edge_cases.py` checks the situations a happy-path demo would miss:
@@ -96,5 +106,4 @@ The key is scoped to the user and the seat. While a request is in progress the k
 
 ## What is next
 
-- A simple seat-selection frontend
 - Deployment with a live link

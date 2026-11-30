@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SeatLock</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; color: #222; }
+    h1 { margin-bottom: 4px; }
+    .sub { color: #666; margin-top: 0; }
+    .bar { display: flex; gap: 8px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
+    input { padding: 6px 8px; font-size: 14px; }
+    button.small { padding: 6px 10px; cursor: pointer; }
+    #grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 6px; margin: 16px 0; }
+    .seat { padding: 8px 0; text-align: center; border-radius: 6px; font-size: 12px; border: 2px solid transparent; cursor: pointer; user-select: none; }
+    .available { background: #d9f7d9; }
+    .held { background: #fff3bf; cursor: not-allowed; }
+    .mine { background: #ffd43b; border-color: #e67700; cursor: pointer; }
+    .booked { background: #ced4da; color: #777; cursor: not-allowed; }
+    .legend span { display: inline-block; margin-right: 12px; font-size: 13px; }
+    .dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }
+    #msg { min-height: 24px; padding: 8px 10px; background: #f1f3f5; border-radius: 6px; font-size: 14px; }
+    .hint { color: #666; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>SeatLock</h1>
+  <p class="sub">Click a seat to hold it, then click it again to confirm and book.</p>
+
+  <div class="bar">
+    <label>Your name: <input id="user" value="alice" size="10"></label>
+    <button class="small" id="reset">Reset demo</button>
+  </div>
+
+  <div class="legend">
+    <span><i class="dot available"></i>Available</span>
+    <span><i class="dot held"></i>Held by someone</span>
+    <span><i class="dot mine"></i>Held by you</span>
+    <span><i class="dot booked"></i>Booked</span>
+  </div>
+
+  <div id="grid"></div>
+  <div id="msg">Loading...</div>
+  <p class="hint">Tip: open this page in two browser windows with different names, and try to take the same seat.</p>
+
+  <script>
+    const EVENT_ID = 1;
+    const grid = document.getElementById("grid");
+    const msg = document.getElementById("msg");
+    const userInput = document.getElementById("user");
+
+    function currentUser() {
+      return userInput.value.trim() || "guest";
+    }
+
+    function show(text) {
+      msg.textContent = text;
+    }
+
+    async function post(path, body, headers = {}) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+      let data = {};
+      try { data = await res.json(); } catch (e) {}
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    async function loadSeats() {
+      const res = await fetch(`/events/${EVENT_ID}/seats`);
+      const seats = await res.json();
+      grid.innerHTML = "";
+      seats.forEach((s) => {
+        const div = document.createElement("div");
+        let cls = s.status;
+        if (s.status === "held" && s.held_by === currentUser()) cls = "mine";
+        div.className = "seat " + cls;
+        div.textContent = s.label;
+        div.title = s.status === "held" ? `Held by ${s.held_by}` : s.status;
+        div.onclick = () => onSeatClick(s);
+        grid.appendChild(div);
+      });
+    }
+
+    async function onSeatClick(seat) {
+      const user = currentUser();
+
+      if (seat.status === "available") {
+        const r = await post("/v3/hold", { seat_id: seat.id, user_id: user });
+        show(r.ok
+          ? `Seat ${seat.label} is held for you for 5 minutes. Click it again to confirm.`
+          : `Could not hold ${seat.label}: ${r.data.detail || r.status}`);
+      } else if (seat.status === "held" && seat.held_by === user) {
+        // A new random key per click. If this request were retried, the same key would be reused.
+        const key = crypto.randomUUID();
+        const r = await post(
+          "/v3/confirm",
+          { seat_id: seat.id, user_id: user },
+          { "Idempotency-Key": key }
+        );
+        show(r.ok
+          ? `Seat ${seat.label} is booked for ${user}.`
+          : `Could not confirm ${seat.label}: ${r.data.detail || r.status}`);
+      } else if (seat.status === "held") {
+        show(`Seat ${seat.label} is held by ${seat.held_by}.`);
+      } else {
+        show(`Seat ${seat.label} is already booked.`);
+      }
+      loadSeats();
+    }
+
+    document.getElementById("reset").onclick = async () => {
+      await post("/seed", {});
+      show("Demo reset: all seats are available again.");
+      loadSeats();
+    };
+
+    userInput.addEventListener("input", loadSeats);
+    loadSeats();
+    setInterval(loadSeats, 2000);  // refresh every 2 seconds so you see other users' changes
+  </script>
+</body>
+</html>

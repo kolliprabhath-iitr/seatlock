@@ -6,6 +6,7 @@ from pathlib import Path
 
 import psycopg
 import redis
+from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -78,7 +79,15 @@ def list_seats(event_id: int):
             "SELECT id, label, status FROM seats WHERE event_id = %s ORDER BY id",
             (event_id,),
         ).fetchall()
-    return [{"id": a, "label": b, "status": c} for a, b, c in rows]
+    holders = r.mget([f"hold:{seat_id}" for seat_id, _, _ in rows]) if rows else []
+    seats = []
+    for (seat_id, label, status), holder in zip(rows, holders):
+        item = {"id": seat_id, "label": label, "status": status, "held_by": None}
+        if status == "available" and holder is not None:
+            item["status"] = "held"
+            item["held_by"] = holder.decode()
+        seats.append(item)
+    return seats
 
 
 @app.post("/v1/book")
@@ -238,3 +247,9 @@ def confirm_booking(
 
     r.set(ikey, json.dumps({"state": "done", "body": body}), ex=IDEM_DONE_TTL)
     return body
+
+app.mount(
+    "/ui",
+    StaticFiles(directory=Path(__file__).parent / "static", html=True),
+    name="ui",
+)
