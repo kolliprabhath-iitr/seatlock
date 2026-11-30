@@ -54,6 +54,8 @@ def seed(rows: int = 10, cols: int = 10):
     """Reset everything and create one event with rows*cols seats."""
     with get_conn() as conn:
         conn.execute("TRUNCATE bookings, bookings_v2, bookings_v3, seats, events RESTART IDENTITY CASCADE")
+        for key in r.scan_iter("hold:*"):
+            r.delete(key)
         event_id = conn.execute(
             "INSERT INTO events (name) VALUES ('Demo Concert') RETURNING id"
         ).fetchone()[0]

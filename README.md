@@ -65,6 +65,19 @@ If a user holds a seat and never confirms, Redis deletes the hold after 5 minute
 - **If a hold expires during confirm:** The row lock and unique constraint still make a double booking impossible. The hold reduces conflicts, and the database guarantees correctness.
 - **Trade-off:** Requests for the same seat queue up behind the lock. Requests for different seats do not block each other, so normal traffic stays fast.
 
+## Edge case tests
+
+`tests/edge_cases.py` checks the situations a happy-path demo would miss:
+
+- Confirming a seat without holding it first is rejected
+- Another user cannot hold or confirm a seat that someone else holds
+- Confirming the same booking twice is rejected
+- Holding an already booked seat is rejected
+- After a hold expires, the original user can no longer confirm, and another user can take the seat
+- 100 users booking 100 different seats at the same time all succeed, which shows the lock only affects requests for the same seat
+
+Run it with `python tests/edge_cases.py`.
+
 ## What is next
 
 - Idempotency keys, so a retried request (for example after a network timeout) cannot create a second booking
