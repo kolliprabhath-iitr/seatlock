@@ -23,7 +23,7 @@ python tests/race_test.py /v2/book 500
 
 | Version | Run | Success (200) | Bookings in DB | Time | Result |
 |---|---|---|---|---|---|
-| V1 naive (check, then update) | 1 | 3 | 3 | 3.36s | Double booking |
+| V1 naive | 1 | 3 | 3 | 3.36s | Double booking |
 | V1 naive | 2 | 6 | 6 | 3.60s | Double booking |
 | V1 naive | 3 | 4 | 4 | 3.83s | Double booking |
 | V2 row lock + unique constraint | 1 | 1 | 1 | 3.83s | Correct |
