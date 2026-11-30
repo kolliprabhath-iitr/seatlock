@@ -1,7 +1,7 @@
 # SeatLock
 
 A ticket-booking backend built to stay correct under heavy concurrent load.
-I built it in three versions: first a naive one that breaks, then progressively safer ones, and I load-tested each one with 500 simultaneous requests for the same seat.
+I built it in versions: first a naive one that breaks, then progressively safer ones, and I load-tested each one with 500 simultaneous requests for the same seat.
 
 **Stack:** Python, FastAPI, PostgreSQL, Redis, Docker Compose
 
@@ -17,6 +17,7 @@ Then open http://localhost:8000/docs, call `POST /seed`, and run the load test:
 pip install httpx
 python tests/race_test.py /v1/book 500
 python tests/race_test.py /v2/book 500
+python tests/race_test.py /v3 500
 ```
 
 ## Benchmarks (500 concurrent requests for the same seat)
@@ -26,11 +27,14 @@ python tests/race_test.py /v2/book 500
 | V1 naive | 1 | 3 | 3 | 3.36s | Double booking |
 | V1 naive | 2 | 6 | 6 | 3.60s | Double booking |
 | V1 naive | 3 | 4 | 4 | 3.83s | Double booking |
+| V1 naive | 4 | 8 | 8 | 3.74s | Double booking |
 | V2 row lock + unique constraint | 1 | 1 | 1 | 3.83s | Correct |
 | V2 row lock + unique constraint | 2 | 1 | 1 | 3.95s | Correct |
-| V3 Redis hold + idempotency | - | - | - | - | coming next |
+| V2 row lock + unique constraint | 3 | 1 | 1 | 3.95s | Correct |
+| V3 Redis hold + confirm | 1 | 1 | 1 | 4.29s | Correct |
+| V3 Redis hold + confirm | 2 | 1 | 1 | 4.40s | Correct |
 
-The seat should be booked exactly once. V1 fails every time. V2 is correct every time, at about the same speed.
+The seat should be booked exactly once. V1 fails every time. V2 and V3 are correct every time. V3 is slightly slower because it adds a Redis step, and in return it gives a realistic hold-then-pay flow.
 
 ## Why V1 fails
 
@@ -43,9 +47,26 @@ V2 fixes this in two layers.
 1. **Row lock.** The booking runs in one database transaction that starts with `SELECT ... FOR UPDATE`. This locks the seat row. If a second request arrives for the same seat, it waits until the first transaction commits. It then reads the row again, sees "booked", and returns 409.
 2. **Unique constraint.** The `bookings_v2` table has a `UNIQUE` constraint on `seat_id`. Even if the locking code had a bug, the database itself would refuse a second booking for the same seat.
 
+## How V3 works
+
+V3 splits booking into two steps, as a real ticketing site does.
+
+1. **Hold:** `POST /v3/hold` runs a Redis `SET ... NX EX 300`. This sets a key for the seat only if no key exists, and the key expires after 5 minutes. Redis runs the command atomically, so with 500 simultaneous requests exactly one wins the hold and the rest get a 409.
+2. **Confirm:** `POST /v3/confirm` checks that the hold belongs to the same user, then books the seat in a Postgres transaction with `FOR UPDATE` and a unique constraint, exactly as in V2. The hold is then released.
+
+If a user holds a seat and never confirms, Redis deletes the hold after 5 minutes and the seat becomes available again.
+
 ## Design decisions
 
-- **Why two layers?** The lock is the main protection. The constraint is a safety net that does not depend on my application code being perfect.
+- **Why two layers (Redis and Postgres)?** Redis decides who holds the seat. Postgres is the source of truth and guarantees correctness even if a hold expires early or Redis fails.
+- **Why Redis for holds?** Holds are short-lived and frequent, which suits Redis's atomic commands and automatic expiry.
 - **Why a transaction?** The seat update and the booking insert must succeed or fail together. If the insert fails, the seat update is rolled back.
+- **Releasing a hold safely:** The release uses a small Lua script that deletes the key only if it still belongs to the same user. Without that check, a slow request could delete another user's newer hold.
+- **If a hold expires during confirm:** The row lock and unique constraint still make a double booking impossible. The hold reduces conflicts, and the database guarantees correctness.
 - **Trade-off:** Requests for the same seat queue up behind the lock. Requests for different seats do not block each other, so normal traffic stays fast.
-- **What this version does not cover:** a seat is only reserved at the moment of booking. A real user needs time to pay, so V3 adds temporary seat holds with expiry in Redis, and idempotency keys so a retried request cannot book twice.
+
+## What is next
+
+- Idempotency keys, so a retried request (for example after a network timeout) cannot create a second booking
+- A simple seat-selection frontend
+- Deployment with a live link

@@ -12,17 +12,21 @@ async def main(endpoint: str, n: int, seat_id: int):
         await client.post(f"{BASE}/seed")  # reset: all seats available, no bookings
 
         async def one(i: int):
-            r = await client.post(
-                f"{BASE}{endpoint}",
-                json={"seat_id": seat_id, "user_id": f"user{i}"},
-            )
+            body = {"seat_id": seat_id, "user_id": f"user{i}"}
+            if "/v3" in endpoint:
+                h = await client.post(f"{BASE}/v3/hold", json=body)
+                if h.status_code != 200:
+                    return h.status_code
+                c = await client.post(f"{BASE}/v3/confirm", json=body)
+                return c.status_code
+            r = await client.post(f"{BASE}{endpoint}", json=body)
             return r.status_code
 
         start = time.perf_counter()
         codes = await asyncio.gather(*(one(i) for i in range(n)))
         elapsed = time.perf_counter() - start
 
-        version = "v2" if "/v2/" in endpoint else "v1"
+        version = "v3" if "/v3" in endpoint else ("v2" if "/v2/" in endpoint else "v1")
         bookings = (
             await client.get(f"{BASE}/seats/{seat_id}/bookings", params={"version": version})
         ).json()["bookings"]

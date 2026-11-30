@@ -25,3 +25,10 @@ CREATE TABLE IF NOT EXISTS bookings_v2 (
     user_id    TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS bookings_v3 (
+    id         SERIAL PRIMARY KEY,
+    seat_id    INT NOT NULL UNIQUE REFERENCES seats(id),
+    user_id    TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

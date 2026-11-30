@@ -53,7 +53,7 @@ def health():
 def seed(rows: int = 10, cols: int = 10):
     """Reset everything and create one event with rows*cols seats."""
     with get_conn() as conn:
-        conn.execute("TRUNCATE bookings, bookings_v2, seats, events RESTART IDENTITY CASCADE")
+        conn.execute("TRUNCATE bookings, bookings_v2, bookings_v3, seats, events RESTART IDENTITY CASCADE")
         event_id = conn.execute(
             "INSERT INTO events (name) VALUES ('Demo Concert') RETURNING id"
         ).fetchone()[0]
@@ -102,7 +102,8 @@ def book_naive(req: BookRequest):
 @app.get("/seats/{seat_id}/bookings")
 def seat_bookings(seat_id: int, version: str = "v1"):
     """How many bookings exist for one seat. Should never be more than 1."""
-    table = "bookings_v2" if version == "v2" else "bookings"
+    tables = {"v1": "bookings", "v2": "bookings_v2", "v3": "bookings_v3"}
+    table = tables.get(version, "bookings")
     with get_conn() as conn:
         count = conn.execute(
             f"SELECT COUNT(*) FROM {table} WHERE seat_id = %s", (seat_id,)
@@ -134,4 +135,68 @@ def book_locked(req: BookRequest):
             )
     except psycopg.errors.UniqueViolation:
         raise HTTPException(409, "Seat already booked")
+    return {"booked": True, "seat_id": req.seat_id, "user_id": req.user_id}
+
+
+HOLD_TTL = 300  # seconds a seat stays held
+
+# Delete the hold only if it still belongs to this user (done atomically inside Redis)
+RELEASE_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+else
+  return 0
+end
+"""
+
+
+@app.post("/v3/hold")
+def hold_seat(req: BookRequest):
+    """V3 step 1: reserve a seat temporarily in Redis."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT status FROM seats WHERE id = %s", (req.seat_id,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Seat not found")
+    if row[0] != "available":
+        raise HTTPException(409, "Seat already booked")
+
+    # SET ... NX EX: only set if the key does not exist, and expire automatically.
+    # Redis runs this as one atomic command, so only one request can win.
+    ok = r.set(f"hold:{req.seat_id}", req.user_id, nx=True, ex=HOLD_TTL)
+    if not ok:
+        raise HTTPException(409, "Seat is held by someone else")
+    return {"held": True, "seat_id": req.seat_id, "expires_in_seconds": HOLD_TTL}
+
+
+@app.post("/v3/confirm")
+def confirm_booking(req: BookRequest):
+    """V3 step 2: turn a valid hold into a real booking."""
+    key = f"hold:{req.seat_id}"
+    holder = r.get(key)
+    if holder is None or holder.decode() != req.user_id:
+        raise HTTPException(409, "No valid hold for this user (expired or held by someone else)")
+
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status FROM seats WHERE id = %s FOR UPDATE", (req.seat_id,)
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, "Seat not found")
+            if row[0] != "available":
+                raise HTTPException(409, "Seat already booked")
+
+            conn.execute(
+                "UPDATE seats SET status = 'booked' WHERE id = %s", (req.seat_id,)
+            )
+            conn.execute(
+                "INSERT INTO bookings_v3 (seat_id, user_id) VALUES (%s, %s)",
+                (req.seat_id, req.user_id),
+            )
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(409, "Seat already booked")
+
+    r.eval(RELEASE_LUA, 1, key, req.user_id)  # release the hold
     return {"booked": True, "seat_id": req.seat_id, "user_id": req.user_id}
