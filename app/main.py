@@ -53,7 +53,7 @@ def health():
 def seed(rows: int = 10, cols: int = 10):
     """Reset everything and create one event with rows*cols seats."""
     with get_conn() as conn:
-        conn.execute("TRUNCATE bookings, seats, events RESTART IDENTITY CASCADE")
+        conn.execute("TRUNCATE bookings, bookings_v2, seats, events RESTART IDENTITY CASCADE")
         event_id = conn.execute(
             "INSERT INTO events (name) VALUES ('Demo Concert') RETURNING id"
         ).fetchone()[0]
@@ -100,10 +100,38 @@ def book_naive(req: BookRequest):
 
 
 @app.get("/seats/{seat_id}/bookings")
-def seat_bookings(seat_id: int):
+def seat_bookings(seat_id: int, version: str = "v1"):
     """How many bookings exist for one seat. Should never be more than 1."""
+    table = "bookings_v2" if version == "v2" else "bookings"
     with get_conn() as conn:
         count = conn.execute(
-            "SELECT COUNT(*) FROM bookings WHERE seat_id = %s", (seat_id,)
+            f"SELECT COUNT(*) FROM {table} WHERE seat_id = %s", (seat_id,)
         ).fetchone()[0]
     return {"seat_id": seat_id, "bookings": count}
+
+
+@app.post("/v2/book")
+def book_locked(req: BookRequest):
+    """V2: row lock + unique constraint. Safe under concurrency."""
+    try:
+        with get_conn() as conn:  # one transaction: commits when the block ends
+            row = conn.execute(
+                "SELECT status FROM seats WHERE id = %s FOR UPDATE", (req.seat_id,)
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, "Seat not found")
+            if row[0] != "available":
+                raise HTTPException(409, "Seat already booked")
+
+            time.sleep(0.05)  # same simulated work as V1, for a fair comparison
+
+            conn.execute(
+                "UPDATE seats SET status = 'booked' WHERE id = %s", (req.seat_id,)
+            )
+            conn.execute(
+                "INSERT INTO bookings_v2 (seat_id, user_id) VALUES (%s, %s)",
+                (req.seat_id, req.user_id),
+            )
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(409, "Seat already booked")
+    return {"booked": True, "seat_id": req.seat_id, "user_id": req.user_id}

@@ -22,7 +22,10 @@ async def main(endpoint: str, n: int, seat_id: int):
         codes = await asyncio.gather(*(one(i) for i in range(n)))
         elapsed = time.perf_counter() - start
 
-        bookings = (await client.get(f"{BASE}/seats/{seat_id}/bookings")).json()["bookings"]
+        version = "v2" if "/v2/" in endpoint else "v1"
+        bookings = (
+            await client.get(f"{BASE}/seats/{seat_id}/bookings", params={"version": version})
+        ).json()["bookings"]
 
     print(f"endpoint        : {endpoint}")
     print(f"requests sent   : {n}")
