@@ -1,10 +1,12 @@
 import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 import psycopg
 import redis
-from fastapi import FastAPI
-
-app = FastAPI(title="SeatLock")
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://seatlock:seatlock@localhost:5432/seatlock"
@@ -14,6 +16,27 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 r = redis.from_url(REDIS_URL)
 
 
+def get_conn():
+    return psycopg.connect(DATABASE_URL)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # create tables on startup
+    schema = (Path(__file__).parent / "schema.sql").read_text()
+    with get_conn() as conn:
+        conn.execute(schema)
+    yield
+
+
+app = FastAPI(title="SeatLock", lifespan=lifespan)
+
+
+class BookRequest(BaseModel):
+    seat_id: int
+    user_id: str
+
+
 @app.get("/")
 def hello():
     return {"message": "SeatLock is running"}
@@ -21,6 +44,66 @@ def hello():
 
 @app.get("/health")
 def health():
-    with psycopg.connect(DATABASE_URL) as conn:
+    with get_conn() as conn:
         db_ok = conn.execute("SELECT 1").fetchone()[0] == 1
     return {"postgres": db_ok, "redis": r.ping()}
+
+
+@app.post("/seed")
+def seed(rows: int = 10, cols: int = 10):
+    """Reset everything and create one event with rows*cols seats."""
+    with get_conn() as conn:
+        conn.execute("TRUNCATE bookings, seats, events RESTART IDENTITY CASCADE")
+        event_id = conn.execute(
+            "INSERT INTO events (name) VALUES ('Demo Concert') RETURNING id"
+        ).fetchone()[0]
+        for i in range(rows):
+            for j in range(1, cols + 1):
+                label = f"{chr(65 + i)}{j}"
+                conn.execute(
+                    "INSERT INTO seats (event_id, label) VALUES (%s, %s)",
+                    (event_id, label),
+                )
+    return {"event_id": event_id, "seats_created": rows * cols}
+
+
+@app.get("/events/{event_id}/seats")
+def list_seats(event_id: int):
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, label, status FROM seats WHERE event_id = %s ORDER BY id",
+            (event_id,),
+        ).fetchall()
+    return [{"id": a, "label": b, "status": c} for a, b, c in rows]
+
+
+@app.post("/v1/book")
+def book_naive(req: BookRequest):
+    """V1: NAIVE. Check, then update. Has a race condition on purpose."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT status FROM seats WHERE id = %s", (req.seat_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Seat not found")
+        if row[0] != "available":
+            raise HTTPException(409, "Seat already booked")
+
+        time.sleep(0.05)  # simulates real work (payment check etc.) and widens the race window
+
+        conn.execute("UPDATE seats SET status = 'booked' WHERE id = %s", (req.seat_id,))
+        conn.execute(
+            "INSERT INTO bookings (seat_id, user_id) VALUES (%s, %s)",
+            (req.seat_id, req.user_id),
+        )
+    return {"booked": True, "seat_id": req.seat_id, "user_id": req.user_id}
+
+
+@app.get("/seats/{seat_id}/bookings")
+def seat_bookings(seat_id: int):
+    """How many bookings exist for one seat. Should never be more than 1."""
+    with get_conn() as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM bookings WHERE seat_id = %s", (seat_id,)
+        ).fetchone()[0]
+    return {"seat_id": seat_id, "bookings": count}
