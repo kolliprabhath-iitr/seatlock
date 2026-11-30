@@ -1,0 +1,40 @@
+import asyncio
+import sys
+import time
+
+import httpx
+
+BASE = "http://localhost:8000"
+
+
+async def main(endpoint: str, n: int, seat_id: int):
+    async with httpx.AsyncClient(timeout=60) as client:
+        await client.post(f"{BASE}/seed")  # reset: all seats available, no bookings
+
+        async def one(i: int):
+            r = await client.post(
+                f"{BASE}{endpoint}",
+                json={"seat_id": seat_id, "user_id": f"user{i}"},
+            )
+            return r.status_code
+
+        start = time.perf_counter()
+        codes = await asyncio.gather(*(one(i) for i in range(n)))
+        elapsed = time.perf_counter() - start
+
+        bookings = (await client.get(f"{BASE}/seats/{seat_id}/bookings")).json()["bookings"]
+
+    print(f"endpoint        : {endpoint}")
+    print(f"requests sent   : {n}")
+    print(f"200 (success)   : {codes.count(200)}")
+    print(f"409 (conflict)  : {codes.count(409)}")
+    print(f"other           : {n - codes.count(200) - codes.count(409)}")
+    print(f"bookings in DB  : {bookings}   <-- should be exactly 1")
+    print(f"time            : {elapsed:.2f}s ({n / elapsed:.0f} req/s)")
+    print("RESULT          :", "OK" if bookings == 1 else "DOUBLE BOOKING BUG")
+
+
+if __name__ == "__main__":
+    endpoint = sys.argv[1] if len(sys.argv) > 1 else "/v1/book"
+    n = int(sys.argv[2]) if len(sys.argv) > 2 else 500
+    asyncio.run(main(endpoint, n, seat_id=1))
