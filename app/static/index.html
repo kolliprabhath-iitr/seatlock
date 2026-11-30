@@ -112,14 +112,16 @@
     }
 
     document.getElementById("reset").onclick = async () => {
-      await post("/seed", {});
-      show("Demo reset: all seats are available again.");
+      const res = await post("/demo/reset", {});
+      show(res.ok
+        ? "Demo reset: all seats are available again."
+        : (res.data.detail || "Reset failed"));
       loadSeats();
     };
 
     userInput.addEventListener("input", loadSeats);
     loadSeats();
-    setInterval(loadSeats, 2000);  // refresh every 2 seconds so you see other users' changes
+    setInterval(() => { if (!document.hidden) loadSeats(); }, 5000);
   </script>
 </body>
 </html>

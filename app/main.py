@@ -15,6 +15,7 @@ DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://seatlock:seatlock@localhost:5432/seatlock"
 )
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN")  # if set, /seed requires this secret
 
 r = redis.from_url(REDIS_URL)
 
@@ -39,8 +40,7 @@ class BookRequest(BaseModel):
     seat_id: int
     user_id: str
 
-
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def hello():
     return {"message": "SeatLock is running"}
 
@@ -52,13 +52,12 @@ def health():
     return {"postgres": db_ok, "redis": r.ping()}
 
 
-@app.post("/seed")
-def seed(rows: int = 10, cols: int = 10):
+def reset_demo_data(rows: int = 10, cols: int = 10):
     """Reset everything and create one event with rows*cols seats."""
     with get_conn() as conn:
-        conn.execute("TRUNCATE bookings, bookings_v2, bookings_v3, seats, events RESTART IDENTITY CASCADE")
-        for key in r.scan_iter("hold:*"):
-            r.delete(key)
+        conn.execute(
+            "TRUNCATE bookings, bookings_v2, bookings_v3, seats, events RESTART IDENTITY CASCADE"
+        )
         event_id = conn.execute(
             "INSERT INTO events (name) VALUES ('Demo Concert') RETURNING id"
         ).fetchone()[0]
@@ -69,7 +68,27 @@ def seed(rows: int = 10, cols: int = 10):
                     "INSERT INTO seats (event_id, label) VALUES (%s, %s)",
                     (event_id, label),
                 )
+    for pattern in ("hold:*", "idem:*"):  # also clear old holds and saved idempotency results
+        for key in r.scan_iter(pattern):
+            r.delete(key)
     return {"event_id": event_id, "seats_created": rows * cols}
+
+
+@app.post("/seed")
+def seed(rows: int = 10, cols: int = 10, x_admin_token: str | None = Header(default=None)):
+    """Admin reset. Needs the X-Admin-Token header when ADMIN_TOKEN is set."""
+    if ADMIN_TOKEN and x_admin_token != ADMIN_TOKEN:
+        raise HTTPException(401, "Admin token required")
+    return reset_demo_data(rows, cols)
+
+
+@app.post("/demo/reset")
+def demo_reset():
+    """Public reset for the demo page, limited to once per minute."""
+    if not r.set("demo:reset-cooldown", "1", nx=True, ex=60):
+        wait = r.ttl("demo:reset-cooldown")
+        raise HTTPException(429, f"Reset was used recently. Try again in {wait} seconds.")
+    return reset_demo_data()
 
 
 @app.get("/events/{event_id}/seats")

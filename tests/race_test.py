@@ -4,13 +4,13 @@ import time
 
 import httpx
 
-BASE = "http://localhost:8000"
-
+import os
+BASE = os.getenv("BASE", "http://localhost:8000")
+ADMIN_HEADERS = {"x-admin-token": os.getenv("ADMIN_TOKEN", "")}
 
 async def main(endpoint: str, n: int, seat_id: int):
     async with httpx.AsyncClient(timeout=60) as client:
-        await client.post(f"{BASE}/seed")  # reset: all seats available, no bookings
-
+        await client.post(f"{BASE}/seed", headers=ADMIN_HEADERS)  # reset: all seats available, no bookings
         async def one(i: int):
             body = {"seat_id": seat_id, "user_id": f"user{i}"}
             if "/v3" in endpoint:
