@@ -82,6 +82,7 @@ V3 splits booking into two steps, as a real ticketing site does.
 
 1. **Hold:** `POST /v3/hold` runs a Redis `SET ... NX EX 300`. This sets a key for the seat only if no key exists, and the key expires after 5 minutes. Redis runs the command atomically, so with 500 simultaneous requests exactly one wins the hold and the rest get a 409.
 2. **Confirm:** `POST /v3/confirm` checks that the hold belongs to the same user, then books the seat in a Postgres transaction with `FOR UPDATE` and a unique constraint, exactly as in V2. The hold is then released.
+3. **Release:** `POST /v3/release` lets the user who holds a seat give it up before it expires. It uses the same safe-delete Lua script, so nobody can release someone else's hold.
 
 If a user holds a seat and never confirms, Redis deletes the hold after 5 minutes and the seat becomes available again.
 
@@ -112,7 +113,7 @@ The key is scoped to the user and the seat. While a request is in progress the k
 
 A small seat-selection page is served by the same FastAPI app at `/ui`. It is plain HTML and JavaScript with no build step.
 
-- Click an available seat to hold it, then click it again to confirm the booking.
+- Click an available seat to hold it. A panel under the grid then lets you **confirm the booking** or **cancel the hold**.
 - Seat colours show available, held by someone else, held by you, and booked.
 - The page refreshes every 5 seconds (and pauses when the tab is hidden), so a second browser window shows changes made by another user.
 - Each confirm request sends a random `Idempotency-Key`, so a retried request cannot book twice.

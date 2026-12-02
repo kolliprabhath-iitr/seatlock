@@ -270,6 +270,14 @@ def confirm_booking(
     r.set(ikey, json.dumps({"state": "done", "body": body}), ex=IDEM_DONE_TTL)
     return body
 
+@app.post("/v3/release")
+def release_hold(req: BookRequest):
+    """Cancel a hold. Only the user who holds the seat can release it."""
+    released = r.eval(RELEASE_LUA, 1, f"hold:{req.seat_id}", req.user_id)
+    if not released:
+        raise HTTPException(409, "You do not hold this seat")
+    return {"released": True, "seat_id": req.seat_id}
+
 app.mount(
     "/ui",
     StaticFiles(directory=Path(__file__).parent / "static", html=True),

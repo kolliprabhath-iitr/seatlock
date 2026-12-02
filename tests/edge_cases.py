@@ -48,6 +48,12 @@ async def main():
         await asyncio.sleep(2)
         check("confirm after the hold expired is rejected", await post("/v3/confirm", 3, "alice") == 409)
         check("bob can hold seat 3 after expiry", await post("/v3/hold", 3, "bob") == 200)
+        # 3b. Cancelling a hold
+        check("alice can hold seat 4", await post("/v3/hold", 4, "alice") == 200)
+        check("bob cannot release alice's hold", await post("/v3/release", 4, "bob") == 409)
+        check("alice can release her own hold", await post("/v3/release", 4, "alice") == 200)
+        check("releasing again is rejected", await post("/v3/release", 4, "alice") == 409)
+        check("bob can hold seat 4 after the release", await post("/v3/hold", 4, "bob") == 200)
 
         # 4. Different seats at the same time should not block each other
         await c.post(f"{BASE}/seed")  # reset: 100 seats
